@@ -1,21 +1,162 @@
-import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 
-const dbPath = process.env.SPENDLY_DB ?? path.join(process.cwd(), 'data', 'spendly.db');
+/**
+ * The app talks to Postgres. Two drivers use the same interface:
+ * - `pg` (network) when DATABASE_URL is set — Neon in production.
+ * - PGlite (Postgres in WebAssembly) otherwise — local dev and tests, no server.
+ *
+ * Call sites keep using `?` placeholders; the driver turns them into `$1..$n`.
+ */
+export type Row = Record<string, unknown>;
 
-if (dbPath !== ':memory:') {
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+type QueryResult = { rows: unknown[]; rowCount: number };
+
+type Runner = {
+  query(text: string, values: unknown[]): Promise<QueryResult>;
+  /** Run one or more statements with no parameters (DDL, migrations). */
+  exec(sql: string): Promise<void>;
+  begin(): Promise<TxRunner>;
+  end(): Promise<void>;
+};
+
+type TxRunner = {
+  query(text: string, values: unknown[]): Promise<QueryResult>;
+  commit(): Promise<void>;
+  rollback(): Promise<void>;
+};
+
+const connectionString = process.env.DATABASE_URL?.trim() || '';
+const useNetwork = /^postgres(ql)?:\/\//i.test(connectionString);
+
+/** Swap `?` for `$n`, but never touch a `?` inside a quoted string. */
+function placeholders(sql: string): string {
+  let out = '';
+  let index = 0;
+  let n = 0;
+  while (index < sql.length) {
+    const char = sql[index];
+    if (char === "'") {
+      let end = index + 1;
+      while (end < sql.length) {
+        if (sql[end] === "'") {
+          if (sql[end + 1] === "'") {
+            end += 2;
+            continue;
+          }
+          break;
+        }
+        end += 1;
+      }
+      out += sql.slice(index, end + 1);
+      index = end + 1;
+      continue;
+    }
+    if (char === '?') {
+      n += 1;
+      out += `$${n}`;
+      index += 1;
+      continue;
+    }
+    out += char;
+    index += 1;
+  }
+  return out;
 }
 
-export const db = new DatabaseSync(dbPath);
+async function createNetworkRunner(): Promise<Runner> {
+  // pg is CommonJS; read from either the namespace or its default export.
+  const imported = (await import('pg')) as unknown as {
+    Pool?: typeof import('pg').Pool;
+    types?: typeof import('pg').types;
+    default?: { Pool: typeof import('pg').Pool; types: typeof import('pg').types };
+  };
+  const Pool = imported.Pool ?? imported.default!.Pool;
+  const types = imported.types ?? imported.default!.types;
+  // COUNT(*) and SUM() come back as int8, and money columns are int8 sums of
+  // integer cents. Read them as numbers so the JSON stays numeric.
+  types.setTypeParser(20, (value: string) => Number(value));
+  types.setTypeParser(1700, (value: string) => Number(value));
 
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
-  PRAGMA busy_timeout = 5000;
+  const needsTls = !/localhost|127\.0\.0\.1/i.test(connectionString) || /sslmode=require/i.test(connectionString);
+  const pool = new Pool({
+    connectionString,
+    max: Number(process.env.SPENDLY_DB_POOL ?? 5),
+    ssl: needsTls ? { rejectUnauthorized: false } : undefined,
+  });
+  // A dropped idle connection must not crash the server.
+  pool.on('error', (error) => console.error('[spendly] database connection error:', error.message));
 
+  const query = async (text: string, values: unknown[]): Promise<QueryResult> => {
+    const result = await pool.query(placeholders(text), values as unknown[]);
+    return { rows: result.rows as unknown[], rowCount: result.rowCount ?? 0 };
+  };
+
+  return {
+    query,
+    exec: async (sql: string) => {
+      await pool.query(sql);
+    },
+    begin: async () => {
+      const client = await pool.connect();
+      await client.query('BEGIN');
+      return {
+        query: async (text, values) => {
+          const result = await client.query(placeholders(text), values as unknown[]);
+          return { rows: result.rows as unknown[], rowCount: result.rowCount ?? 0 };
+        },
+        commit: async () => {
+          await client.query('COMMIT');
+          client.release();
+        },
+        rollback: async () => {
+          await client.query('ROLLBACK');
+          client.release();
+        },
+      };
+    },
+    end: () => pool.end(),
+  };
+}
+
+async function createEmbeddedRunner(): Promise<Runner> {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const dir = process.env.SPENDLY_PGLITE_DIR ?? path.join(process.cwd(), 'data', 'pglite');
+  if (dir !== 'memory://' && dir !== ':memory:') {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const db = new PGlite(dir === 'memory://' ? undefined : dir);
+  await db.waitReady;
+
+  const query = async (text: string, values: unknown[]): Promise<QueryResult> => {
+    const result = await db.query(placeholders(text), values as unknown[]);
+    return { rows: (result.rows ?? []) as unknown[], rowCount: result.affectedRows ?? 0 };
+  };
+
+  return {
+    query,
+    exec: async (sql: string) => {
+      await db.exec(sql);
+    },
+    begin: async () => {
+      await db.exec('BEGIN');
+      return {
+        query,
+        commit: async () => {
+          await db.exec('COMMIT');
+        },
+        rollback: async () => {
+          await db.exec('ROLLBACK');
+        },
+      };
+    },
+    end: () => db.close(),
+  };
+}
+
+const SCHEMA = `
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     email TEXT NOT NULL UNIQUE,
@@ -115,48 +256,83 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_subs_user ON subscriptions(user_id);
-`);
+`;
 
-// Keep the original billing day for databases created before the anchor column.
-const subscriptionColumns = db.prepare('PRAGMA table_info(subscriptions)').all() as Array<{
-  name: string;
-}>;
-if (!subscriptionColumns.some((column) => column.name === 'billing_anchor_day')) {
-  db.exec('ALTER TABLE subscriptions ADD COLUMN billing_anchor_day INTEGER');
-}
-db.exec(`
-  UPDATE subscriptions
-  SET billing_anchor_day = CAST(substr(next_billing_date, 9, 2) AS INTEGER)
-  WHERE billing_anchor_day IS NULL
-`);
+let runnerPromise: Promise<Runner> | null = null;
+let schemaReady: Promise<void> | null = null;
 
-export type Row = Record<string, unknown>;
-
-export function all<T = Row>(sql: string, ...params: unknown[]): T[] {
-  return db.prepare(sql).all(...(params as never[])) as T[];
+function runner(): Promise<Runner> {
+  if (!runnerPromise) {
+    runnerPromise = useNetwork ? createNetworkRunner() : createEmbeddedRunner();
+  }
+  return runnerPromise;
 }
 
-export function get<T = Row>(sql: string, ...params: unknown[]): T | undefined {
-  return db.prepare(sql).get(...(params as never[])) as T | undefined;
+/** Create the tables once, before the first query runs. */
+export function initDb(): Promise<void> {
+  if (!schemaReady) {
+    schemaReady = (async () => {
+      const active = await runner();
+      // DDL goes through exec: Postgres refuses a multi-statement prepared query.
+      await active.exec(SCHEMA);
+      // Databases made before the billing anchor column keep their old day.
+      await active.exec('ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS billing_anchor_day INTEGER');
+      await active.exec(
+        `UPDATE subscriptions
+         SET billing_anchor_day = CAST(substr(next_billing_date, 9, 2) AS INTEGER)
+         WHERE billing_anchor_day IS NULL`,
+      );
+    })();
+  }
+  return schemaReady;
 }
 
-export function run(sql: string, ...params: unknown[]): { changes: number; lastInsertRowid: number | bigint } {
-  return db.prepare(sql).run(...(params as never[])) as {
-    changes: number;
-    lastInsertRowid: number | bigint;
-  };
+const txContext = new AsyncLocalStorage<TxRunner>();
+
+async function query(text: string, values: unknown[]): Promise<QueryResult> {
+  await initDb();
+  const active = txContext.getStore();
+  if (active) return active.query(text, values);
+  return (await runner()).query(text, values);
 }
 
-export function transaction<T>(fn: () => T): T {
-  db.exec('BEGIN');
+export async function all<T = Row>(sql: string, ...params: unknown[]): Promise<T[]> {
+  const result = await query(sql, params);
+  return result.rows as T[];
+}
+
+export async function get<T = Row>(sql: string, ...params: unknown[]): Promise<T | undefined> {
+  const result = await query(sql, params);
+  return result.rows[0] as T | undefined;
+}
+
+export async function run(sql: string, ...params: unknown[]): Promise<{ changes: number }> {
+  const result = await query(sql, params);
+  return { changes: result.rowCount };
+}
+
+/** Run every query inside `fn` in one transaction, including nested helpers. */
+export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
+  await initDb();
+  if (txContext.getStore()) return fn();
+  const active = await runner();
+  const tx = await active.begin();
   try {
-    const result = fn();
-    db.exec('COMMIT');
+    const result = await txContext.run(tx, fn);
+    await tx.commit();
     return result;
   } catch (error) {
-    db.exec('ROLLBACK');
+    await tx.rollback();
     throw error;
   }
+}
+
+export async function closeDb(): Promise<void> {
+  if (!runnerPromise) return;
+  const active = await runnerPromise;
+  await active.end();
+  runnerPromise = null;
+  schemaReady = null;
 }
 
 export function newId(): string {
@@ -195,12 +371,13 @@ export const DEFAULT_CATEGORIES: Array<{
   { name: 'Other income', kind: 'income', color: '#9C9A92', icon: 'plus-circle' },
 ];
 
-export function seedCategories(userId: string): void {
+export async function seedCategories(userId: string): Promise<void> {
   const createdAt = nowIso();
   for (const category of DEFAULT_CATEGORIES) {
-    run(
-      `INSERT OR IGNORE INTO categories (id, user_id, name, kind, color, icon, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    await run(
+      `INSERT INTO categories (id, user_id, name, kind, color, icon, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, name, kind) DO NOTHING`,
       newId(),
       userId,
       category.name,

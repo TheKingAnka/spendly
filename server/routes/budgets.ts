@@ -77,17 +77,17 @@ function serializeBudget(row: BudgetRow) {
   };
 }
 
-function listBudgets(userId: string, month: string) {
-  const rows = all<BudgetRow>(
-    `${SELECT_BUDGETS} AND b.month = ? ORDER BY c.name COLLATE NOCASE`,
+async function listBudgets(userId: string, month: string) {
+  const rows = await all<BudgetRow>(
+    `${SELECT_BUDGETS} AND b.month = ? ORDER BY LOWER(c.name)`,
     userId,
     month,
   );
   return rows.map(serializeBudget);
 }
 
-function budgetById(userId: string, id: string) {
-  const row = get<BudgetRow>(`${SELECT_BUDGETS} AND b.id = ?`, userId, id);
+async function budgetById(userId: string, id: string) {
+  const row = await get<BudgetRow>(`${SELECT_BUDGETS} AND b.id = ?`, userId, id);
   if (!row) throw new ApiError(404, 'Budget not found.');
   return serializeBudget(row);
 }
@@ -107,10 +107,10 @@ function resolveMonth(value: unknown, today: string): string {
 budgetsRouter.get(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const month = resolveMonth(req.query.month, req.clientToday ?? todayIso());
-    const items = listBudgets(userId, month);
+    const items = await listBudgets(userId, month);
     res.json({ month, items, totals: monthTotals(items) });
   }),
 );
@@ -118,7 +118,7 @@ budgetsRouter.get(
 budgetsRouter.get(
   '/history',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const months = int(req.query.months ?? 6, 'months', { min: 1, max: 24 });
     const end = currentMonth(req.clientToday ?? todayIso());
@@ -126,7 +126,7 @@ budgetsRouter.get(
 
     for (let offset = months - 1; offset >= 0; offset -= 1) {
       const month = shiftMonth(end, -offset);
-      const row = get<{ limit_cents: number; spent_cents: number }>(
+      const row = await get<{ limit_cents: number; spent_cents: number }>(
         `SELECT
            COALESCE((SELECT SUM(limit_cents) FROM budgets WHERE user_id = ? AND month = ?), 0) AS limit_cents,
            COALESCE((
@@ -158,13 +158,13 @@ budgetsRouter.get(
 budgetsRouter.post(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const month = resolveMonth(req.body?.month, req.clientToday ?? todayIso());
     const categoryId = str(req.body?.categoryId, 'categoryId', { max: 64, label: 'Category' });
     const limitCents = positiveMoney(req.body?.limitCents, 'limitCents', 'Limit');
 
-    const category = get<{ id: string; kind: string }>(
+    const category = await get<{ id: string; kind: string }>(
       'SELECT id, kind FROM categories WHERE id = ? AND user_id = ?',
       categoryId,
       userId,
@@ -178,7 +178,7 @@ budgetsRouter.post(
       });
     }
 
-    const duplicate = get<{ id: string }>(
+    const duplicate = await get<{ id: string }>(
       'SELECT id FROM budgets WHERE user_id = ? AND category_id = ? AND month = ?',
       userId,
       categoryId,
@@ -192,7 +192,7 @@ budgetsRouter.post(
 
     const id = newId();
     const now = nowIso();
-    run(
+    await run(
       `INSERT INTO budgets (id, user_id, category_id, month, limit_cents, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       id,
@@ -204,17 +204,17 @@ budgetsRouter.post(
       now,
     );
 
-    res.status(201).json({ budget: budgetById(userId, id) });
+    res.status(201).json({ budget: await budgetById(userId, id) });
   }),
 );
 
 budgetsRouter.patch(
   '/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const id = str(req.params.id, 'id', { max: 64, label: 'Budget' });
-    const existing = get<{ id: string }>(
+    const existing = await get<{ id: string }>(
       'SELECT id FROM budgets WHERE id = ? AND user_id = ?',
       id,
       userId,
@@ -222,7 +222,7 @@ budgetsRouter.patch(
     if (!existing) throw new ApiError(404, 'Budget not found.');
 
     const limitCents = positiveMoney(req.body?.limitCents, 'limitCents', 'Limit');
-    run(
+    await run(
       'UPDATE budgets SET limit_cents = ?, updated_at = ? WHERE id = ? AND user_id = ?',
       limitCents,
       nowIso(),
@@ -230,17 +230,17 @@ budgetsRouter.patch(
       userId,
     );
 
-    res.json({ budget: budgetById(userId, id) });
+    res.json({ budget: await budgetById(userId, id) });
   }),
 );
 
 budgetsRouter.delete(
   '/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const id = str(req.params.id, 'id', { max: 64, label: 'Budget' });
-    const result = run('DELETE FROM budgets WHERE id = ? AND user_id = ?', id, userId);
+    const result = await run('DELETE FROM budgets WHERE id = ? AND user_id = ?', id, userId);
     if (result.changes === 0) throw new ApiError(404, 'Budget not found.');
     res.json({ ok: true });
   }),

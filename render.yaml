@@ -12,3 +12,6 @@ services:
         value: production
       - key: SPENDLY_HOST
         value: 0.0.0.0
+      # Set this in the Render dashboard to the Neon connection string.
+      - key: DATABASE_URL
+        sync: false

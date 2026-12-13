@@ -59,12 +59,12 @@ function secureRequest(req: Request): boolean {
   return req.secure || process.env.NODE_ENV === 'production';
 }
 
-export function createSession(req: Request, res: Response, userId: string): void {
+export async function createSession(req: Request, res: Response, userId: string): Promise<void> {
   const secure = secureRequest(req);
   const token = crypto.randomBytes(32).toString('base64url');
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_DAYS * 86400 * 1000);
-  run(
+  await run(
     'INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
     newId(),
     userId,
@@ -72,41 +72,41 @@ export function createSession(req: Request, res: Response, userId: string): void
     now.toISOString(),
     expires.toISOString(),
   );
-  run('DELETE FROM sessions WHERE expires_at < ?', now.toISOString());
+  await run('DELETE FROM sessions WHERE expires_at < ?', now.toISOString());
   res.setHeader('Set-Cookie', sessionCookie(token, SESSION_DAYS * 86400, secure));
 }
 
-export function destroySession(req: Request, res: Response): void {
+export async function destroySession(req: Request, res: Response): Promise<void> {
   const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-  if (token) run('DELETE FROM sessions WHERE token_hash = ?', hashToken(token));
+  if (token) await run('DELETE FROM sessions WHERE token_hash = ?', hashToken(token));
   res.setHeader('Set-Cookie', sessionCookie('', 0, secureRequest(req)));
 }
 
-export function userFromRequest(req: Request): AuthUser | undefined {
+export async function userFromRequest(req: Request): Promise<AuthUser | undefined> {
   const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   if (!token) return undefined;
-  const session = get<{ user_id: string; expires_at: string }>(
+  const session = await get<{ user_id: string; expires_at: string }>(
     'SELECT user_id, expires_at FROM sessions WHERE token_hash = ?',
     hashToken(token),
   );
   if (!session) return undefined;
   if (new Date(session.expires_at).getTime() < Date.now()) {
-    run('DELETE FROM sessions WHERE token_hash = ?', hashToken(token));
+    await run('DELETE FROM sessions WHERE token_hash = ?', hashToken(token));
     return undefined;
   }
-  const user = get<AuthUser>(
+  const user = await get<AuthUser>(
     'SELECT id, email, name, currency, theme, is_demo, created_at FROM users WHERE id = ?',
     session.user_id,
   );
   return user;
 }
 
-export function deleteAllSessionsForUser(userId: string): void {
-  run('DELETE FROM sessions WHERE user_id = ?', userId);
+export async function deleteAllSessionsForUser(userId: string): Promise<void> {
+  await run('DELETE FROM sessions WHERE user_id = ?', userId);
 }
 
-export function countSessionsForUser(userId: string): number {
-  const row = get<{ count: number }>(
+export async function countSessionsForUser(userId: string): Promise<number> {
+  const row = await get<{ count: number }>(
     'SELECT COUNT(*) AS count FROM sessions WHERE user_id = ? AND expires_at > ?',
     userId,
     nowIso(),
@@ -120,10 +120,11 @@ export function sessionTokenHash(req: Request): string | null {
 }
 
 /** Remove every session for a user except the one making the request. */
-export function deleteOtherSessionsForUser(userId: string, currentTokenHash: string): number {
-  return run(
+export async function deleteOtherSessionsForUser(userId: string, currentTokenHash: string): Promise<number> {
+  const result = await run(
     'DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?',
     userId,
     currentTokenHash,
-  ).changes;
+  );
+  return result.changes;
 }

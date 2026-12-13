@@ -87,7 +87,7 @@ function mapTransaction(row: TransactionRow) {
 dashboardRouter.get(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const today = req.clientToday ?? todayIso();
     const month = req.query.month === undefined ? today.slice(0, 7) : parseMonth(req.query.month);
@@ -96,7 +96,7 @@ dashboardRouter.get(
     const previousBounds = monthBounds(previousMonth);
     const windowStart = `${shiftMonth(month, -5)}-01`;
 
-    const allTime = get<{ income: number; expense: number }>(
+    const allTime = await get<{ income: number; expense: number }>(
       `SELECT
          COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
          COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents ELSE 0 END), 0) AS expense
@@ -105,7 +105,7 @@ dashboardRouter.get(
       userId,
     ) ?? { income: 0, expense: 0 };
 
-    const monthTotals = get<{ income: number; expense: number }>(
+    const monthTotals = await get<{ income: number; expense: number }>(
       `SELECT
          COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
          COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents ELSE 0 END), 0) AS expense
@@ -116,7 +116,7 @@ dashboardRouter.get(
       bounds.to,
     ) ?? { income: 0, expense: 0 };
 
-    const previousTotals = get<{ income: number; expense: number }>(
+    const previousTotals = await get<{ income: number; expense: number }>(
       `SELECT
          COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
          COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents ELSE 0 END), 0) AS expense
@@ -132,7 +132,7 @@ dashboardRouter.get(
     const netCents = incomeCents - expenseCents;
     const previousNet = toNumber(previousTotals.income) - toNumber(previousTotals.expense);
 
-    const cashflowRows = all<{ month: string; income: number; expense: number }>(
+    const cashflowRows = await all<{ month: string; income: number; expense: number }>(
       `SELECT
          substr(date, 1, 7) AS month,
          COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
@@ -155,10 +155,10 @@ dashboardRouter.get(
       };
     });
 
-    const budgetRow = get<{ limitCents: number; spentCents: number; count: number }>(
+    const budgetRow = await get<{ limitCents: number; spentCents: number; count: number }>(
       `SELECT
-         COALESCE(SUM(b.limit_cents), 0) AS limitCents,
-         COALESCE(SUM(COALESCE(spending.spent, 0)), 0) AS spentCents,
+         COALESCE(SUM(b.limit_cents), 0) AS "limitCents",
+         COALESCE(SUM(COALESCE(spending.spent, 0)), 0) AS "spentCents",
          COUNT(b.id) AS count
        FROM budgets b
        LEFT JOIN (
@@ -175,24 +175,24 @@ dashboardRouter.get(
       month,
     ) ?? { limitCents: 0, spentCents: 0, count: 0 };
 
-    const goalTotals = get<{ count: number; totalTarget: number; completedCount: number }>(
+    const goalTotals = await get<{ count: number; totalTarget: number; completedCount: number }>(
       `SELECT
          COUNT(*) AS count,
-         COALESCE(SUM(target_cents), 0) AS totalTarget,
-         COALESCE(SUM(CASE WHEN completed_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS completedCount
+         COALESCE(SUM(target_cents), 0) AS "totalTarget",
+         COALESCE(SUM(CASE WHEN completed_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS "completedCount"
        FROM goals
        WHERE user_id = ?`,
       userId,
     ) ?? { count: 0, totalTarget: 0, completedCount: 0 };
 
-    const savedTotals = get<{ totalSaved: number }>(
-      `SELECT COALESCE(SUM(amount_cents), 0) AS totalSaved
+    const savedTotals = await get<{ totalSaved: number }>(
+      `SELECT COALESCE(SUM(amount_cents), 0) AS "totalSaved"
        FROM goal_contributions
        WHERE user_id = ?`,
       userId,
     ) ?? { totalSaved: 0 };
 
-    const activeGoals = all<GoalRow>(
+    const activeGoals = await all<GoalRow>(
       `SELECT
          g.id,
          g.name,
@@ -233,7 +233,7 @@ dashboardRouter.get(
       };
     });
 
-    const subscriptionMonthly = get<{ monthlyCents: number; activeCount: number }>(
+    const subscriptionMonthly = await get<{ monthlyCents: number; activeCount: number }>(
       `SELECT
          COALESCE(SUM(
            CASE billing_interval
@@ -241,14 +241,14 @@ dashboardRouter.get(
              WHEN 'yearly' THEN CAST(ROUND(amount_cents / 12.0) AS INTEGER)
              ELSE CAST(ROUND(amount_cents * 52.0 / 12.0) AS INTEGER)
            END
-         ), 0) AS monthlyCents,
-         COUNT(*) AS activeCount
+         ), 0) AS "monthlyCents",
+         COUNT(*) AS "activeCount"
        FROM subscriptions
        WHERE user_id = ? AND status = 'active'`,
       userId,
     ) ?? { monthlyCents: 0, activeCount: 0 };
 
-    const upcoming = all<{ id: string; name: string; amount_cents: number; next_billing_date: string }>(
+    const upcoming = (await all<{ id: string; name: string; amount_cents: number; next_billing_date: string }>(
       `SELECT id, name, amount_cents, next_billing_date
        FROM subscriptions
        WHERE user_id = ? AND status = 'active' AND next_billing_date >= ?
@@ -256,29 +256,29 @@ dashboardRouter.get(
        LIMIT 3`,
       userId,
       today,
-    ).map((row) => ({
+    )).map((row) => ({
       id: row.id,
       name: row.name,
       amountCents: toNumber(row.amount_cents),
       nextBillingDate: row.next_billing_date,
     }));
 
-    const categoryRows = all<{
+    const categoryRows = await all<{
       categoryId: string | null;
       name: string;
       color: string;
       amountCents: number;
     }>(
       `SELECT
-         t.category_id AS categoryId,
+         t.category_id AS "categoryId",
          COALESCE(c.name, 'Uncategorised') AS name,
          COALESCE(c.color, '#9C9A92') AS color,
-         SUM(t.amount_cents) AS amountCents
+         SUM(t.amount_cents) AS "amountCents"
        FROM transactions t
        LEFT JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id
        WHERE t.user_id = ? AND t.type = 'expense' AND t.date BETWEEN ? AND ?
        GROUP BY t.category_id, c.name, c.color
-       ORDER BY amountCents DESC`,
+       ORDER BY "amountCents" DESC`,
       userId,
       bounds.from,
       bounds.to,
@@ -295,7 +295,7 @@ dashboardRouter.get(
       };
     });
 
-    const recentTransactions = all<TransactionRow>(
+    const recentTransactions = (await all<TransactionRow>(
       `SELECT
          t.id, t.type, t.amount_cents, t.description, t.notes, t.date,
          t.is_recurring, t.recurrence, t.recurrence_next_date,
@@ -308,7 +308,7 @@ dashboardRouter.get(
        ORDER BY t.date DESC, t.created_at DESC
        LIMIT 8`,
       userId,
-    ).map(mapTransaction);
+    )).map(mapTransaction);
 
     res.json({
       month,

@@ -35,16 +35,14 @@ declare global {
   }
 }
 
-export type Handler = (req: Request, res: Response) => void;
+export type Handler = (req: Request, res: Response) => void | Promise<void>;
 
-/** Wrap a synchronous handler so thrown errors reach the error middleware. */
+/** Wrap a handler so thrown and rejected errors reach the error middleware. */
 export function route(handler: Handler) {
   return (req: Request, res: Response, next: NextFunction) => {
-    try {
-      handler(req, res);
-    } catch (error) {
-      next(error);
-    }
+    Promise.resolve()
+      .then(() => handler(req, res))
+      .catch(next);
   };
 }
 
@@ -92,7 +90,7 @@ export function parseCookies(header: string | undefined): Record<string, string>
   return cookies;
 }
 
-export function getUserById(id: string): AuthUser | undefined {
+export async function getUserById(id: string): Promise<AuthUser | undefined> {
   return get<AuthUser>(
     'SELECT id, email, name, currency, theme, is_demo, created_at FROM users WHERE id = ?',
     id,

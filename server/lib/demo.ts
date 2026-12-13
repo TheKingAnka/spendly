@@ -64,10 +64,10 @@ function todayIso(): string {
 
 type Category = { id: string; name: string; kind: string };
 
-export function seedDemoIfMissing(): boolean {
-  const existing = get<{ id: string }>('SELECT id FROM users WHERE email = ?', DEMO_EMAIL);
+export async function seedDemoIfMissing(): Promise<boolean> {
+  const existing = await get<{ id: string }>('SELECT id FROM users WHERE email = ?', DEMO_EMAIL);
   if (existing) return false;
-  seedDemoData();
+  await seedDemoData();
   return true;
 }
 
@@ -75,17 +75,17 @@ export function seedDemoIfMissing(): boolean {
  * Throw the demo workspace away and build a fresh one. Returns the new user id;
  * the caller must issue a new session because the old one dies with the user.
  */
-export function resetDemoData(userId: string): string {
-  const existing = get<{ id: string; is_demo: number }>(
+export async function resetDemoData(userId: string): Promise<string> {
+  const existing = await get<{ id: string; is_demo: number }>(
     'SELECT id, is_demo FROM users WHERE id = ?',
     userId,
   );
   if (!existing || existing.is_demo !== 1) {
     throw new Error('Only the demo account can be reset.');
   }
-  run('DELETE FROM users WHERE id = ?', userId);
-  seedDemoData();
-  const fresh = get<{ id: string }>('SELECT id FROM users WHERE email = ?', DEMO_EMAIL);
+  await run('DELETE FROM users WHERE id = ?', userId);
+  await seedDemoData();
+  const fresh = await get<{ id: string }>('SELECT id FROM users WHERE email = ?', DEMO_EMAIL);
   if (!fresh) throw new Error('The demo data could not be recreated.');
   return fresh.id;
 }
@@ -94,13 +94,13 @@ export function resetDemoData(userId: string): string {
  * Creates a fully populated demo account. Every row belongs to a user with
  * `is_demo = 1`, and the UI labels that account as demo data.
  */
-export function seedDemoData(): void {
+export async function seedDemoData(): Promise<void> {
   // Start from the same seed every time so a reset rebuilds the same ledger.
   random = mulberry32(20261212);
-  transaction(() => {
+  await transaction(async () => {
     const userId = newId();
     const now = nowIso();
-    run(
+    await run(
       `INSERT INTO users (id, email, name, password_hash, currency, theme, is_demo, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'USD', 'light', 1, ?, ?)`,
       userId,
@@ -110,15 +110,15 @@ export function seedDemoData(): void {
       now,
       now,
     );
-    seedCategories(userId);
+    await seedCategories(userId);
 
-    const categories = all<Category>(
+    const categories = await all<Category>(
       'SELECT id, name, kind FROM categories WHERE user_id = ?',
       userId,
     );
     const cat = (name: string): string | null => categories.find((c) => c.name === name)?.id ?? null;
 
-    const addTransaction = (input: {
+    const addTransaction = async (input: {
       type: 'income' | 'expense';
       category: string;
       amountCents: number;
@@ -130,7 +130,7 @@ export function seedDemoData(): void {
       recurrenceNextDate?: string;
     }) => {
       const createdAt = nowIso();
-      run(
+      await run(
         `INSERT INTO transactions
           (id, user_id, category_id, type, amount_cents, description, notes, date, is_recurring, recurrence, recurrence_next_date, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -163,7 +163,7 @@ export function seedDemoData(): void {
       // Income
       const salaryDate = monthDate(offset, 1);
       if (isPastOrToday(salaryDate)) {
-        addTransaction({
+        await addTransaction({
           type: 'income',
           category: 'Salary',
           amountCents: 520000,
@@ -178,7 +178,7 @@ export function seedDemoData(): void {
       if (offset !== -4 && offset !== -1) {
         const freelanceDate = monthDate(offset, 12 + randInt(0, 4));
         if (isPastOrToday(freelanceDate)) {
-          addTransaction({
+          await addTransaction({
             type: 'income',
             category: 'Freelance',
             amountCents: randInt(6, 14) * 10000 + 5000,
@@ -191,7 +191,7 @@ export function seedDemoData(): void {
       if (offset === -3 || offset === 0) {
         const dividendDate = monthDate(offset, 16);
         if (isPastOrToday(dividendDate)) {
-          addTransaction({
+          await addTransaction({
             type: 'income',
             category: 'Investments',
             amountCents: 14250,
@@ -204,7 +204,7 @@ export function seedDemoData(): void {
       // Fixed costs
       const rentDate = monthDate(offset, 1);
       if (isPastOrToday(rentDate)) {
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Housing',
           amountCents: 185000,
@@ -218,7 +218,7 @@ export function seedDemoData(): void {
 
       const utilityDate = monthDate(offset, 8);
       if (isPastOrToday(utilityDate)) {
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Utilities',
           amountCents: randInt(11800, 18900),
@@ -229,7 +229,7 @@ export function seedDemoData(): void {
 
       const internetDate = monthDate(offset, 10);
       if (isPastOrToday(internetDate)) {
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Utilities',
           amountCents: 6000,
@@ -242,7 +242,7 @@ export function seedDemoData(): void {
       for (const day of [3, 9, 15, 21, 27]) {
         const date = monthDate(offset, day);
         if (!isPastOrToday(date)) continue;
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Groceries',
           amountCents: Math.round((randInt(4200, 14800) + random()) / 100) * 100,
@@ -255,7 +255,7 @@ export function seedDemoData(): void {
         const date = monthDate(offset, day);
         if (!isPastOrToday(date)) continue;
         if (random() < 0.25) continue;
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Dining',
           amountCents: randInt(1200, 9200),
@@ -267,7 +267,7 @@ export function seedDemoData(): void {
       for (const day of [4, 10, 17, 24]) {
         const date = monthDate(offset, day);
         if (!isPastOrToday(date)) continue;
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Transport',
           amountCents: randInt(1800, 7200),
@@ -280,7 +280,7 @@ export function seedDemoData(): void {
         const date = monthDate(offset, day);
         if (!isPastOrToday(date)) continue;
         if (random() < 0.35) continue;
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Shopping',
           amountCents: randInt(3200, 23500),
@@ -291,7 +291,7 @@ export function seedDemoData(): void {
 
       const healthDate = monthDate(offset, 13);
       if (isPastOrToday(healthDate)) {
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Health',
           amountCents: randInt(3800, 12400),
@@ -303,7 +303,7 @@ export function seedDemoData(): void {
       for (const day of [5, 26]) {
         const date = monthDate(offset, day);
         if (!isPastOrToday(date)) continue;
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Entertainment',
           amountCents: randInt(1100, 4800),
@@ -314,7 +314,7 @@ export function seedDemoData(): void {
 
       const personalDate = monthDate(offset, 18);
       if (isPastOrToday(personalDate)) {
-        addTransaction({
+        await addTransaction({
           type: 'expense',
           category: 'Personal',
           amountCents: randInt(2200, 8500),
@@ -326,7 +326,7 @@ export function seedDemoData(): void {
       if (offset === -4 || offset === -2) {
         const travelDate = monthDate(offset, 20);
         if (isPastOrToday(travelDate)) {
-          addTransaction({
+          await addTransaction({
             type: 'expense',
             category: 'Travel',
             amountCents: randInt(38000, 62000),
@@ -339,7 +339,7 @@ export function seedDemoData(): void {
       if (offset === -1) {
         const courseDate = monthDate(offset, 23);
         if (isPastOrToday(courseDate)) {
-          addTransaction({
+          await addTransaction({
             type: 'expense',
             category: 'Education',
             amountCents: 19900,
@@ -371,7 +371,7 @@ export function seedDemoData(): void {
       for (const [categoryName, limitCents] of budgetPlan) {
         const categoryId = cat(categoryName);
         if (!categoryId) continue;
-        run(
+        await run(
           `INSERT INTO budgets (id, user_id, category_id, month, limit_cents, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
           newId(),
@@ -452,7 +452,7 @@ export function seedDemoData(): void {
 
     for (const goal of goals) {
       const goalId = newId();
-      run(
+      await run(
         `INSERT INTO goals (id, user_id, name, target_cents, deadline, color, created_at, updated_at, completed_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         goalId,
@@ -466,7 +466,7 @@ export function seedDemoData(): void {
         goal.completed ? subtractDays(today, 21) : null,
       );
       for (const contribution of goal.contributions) {
-        run(
+        await run(
           `INSERT INTO goal_contributions (id, goal_id, user_id, amount_cents, date, note, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
           newId(),
@@ -499,7 +499,7 @@ export function seedDemoData(): void {
     ];
 
     for (const subscription of subscriptions) {
-      run(
+      await run(
         `INSERT INTO subscriptions
           (id, user_id, category_id, name, amount_cents, billing_interval, next_billing_date,
            billing_anchor_day, status, notes, created_at, updated_at)

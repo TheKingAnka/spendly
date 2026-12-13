@@ -84,17 +84,17 @@ const SELECT_ROW = `
   LEFT JOIN categories c ON c.id = s.category_id AND c.user_id = s.user_id
 `;
 
-function loadSubscription(userId: string, id: string, today: string) {
-  const row = get<SubscriptionRow>(`${SELECT_ROW} WHERE s.user_id = ? AND s.id = ?`, userId, id);
+async function loadSubscription(userId: string, id: string, today: string) {
+  const row = await get<SubscriptionRow>(`${SELECT_ROW} WHERE s.user_id = ? AND s.id = ?`, userId, id);
   if (!row) throw new ApiError(404, 'Subscription not found.');
   return toSubscription(row, today);
 }
 
-function requireCategory(userId: string, value: unknown): string {
+async function requireCategory(userId: string, value: unknown): Promise<string> {
   if (typeof value !== 'string' || !value) {
     throw new ApiError(400, 'Choose a valid category.', { categoryId: 'Choose a category.' });
   }
-  const row = get<{ id: string }>(
+  const row = await get<{ id: string }>(
     'SELECT id FROM categories WHERE id = ? AND user_id = ?',
     value,
     userId,
@@ -118,15 +118,15 @@ function totalsFor(items: Array<ReturnType<typeof toSubscription>>) {
 subscriptionsRouter.get(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const today = req.clientToday ?? todayIso();
-    const rows = all<SubscriptionRow>(
+    const rows = await all<SubscriptionRow>(
       `${SELECT_ROW}
        WHERE s.user_id = ?
        ORDER BY CASE s.status WHEN 'active' THEN 0 ELSE 1 END,
                 s.next_billing_date ASC,
-                s.name COLLATE NOCASE ASC`,
+                LOWER(s.name) ASC`,
       userId,
     );
     const items = rows.map((row) => toSubscription(row, today));
@@ -137,7 +137,7 @@ subscriptionsRouter.get(
 subscriptionsRouter.post(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const name = str(req.body?.name, 'name', { min: 2, max: 60, label: 'Name' });
     const amountCents = positiveMoney(req.body?.amountCents, 'amountCents', 'Amount');
@@ -147,12 +147,12 @@ subscriptionsRouter.post(
     const categoryId =
       req.body?.categoryId === undefined || req.body?.categoryId === null || req.body?.categoryId === ''
         ? null
-        : requireCategory(userId, req.body.categoryId);
+        : await requireCategory(userId, req.body.categoryId);
     const notes = optionalStr(req.body?.notes, 'notes', 300);
 
     const id = newId();
     const now = nowIso();
-    run(
+    await run(
       `INSERT INTO subscriptions
         (id, user_id, category_id, name, amount_cents, billing_interval,
          next_billing_date, billing_anchor_day, status, notes, created_at, updated_at)
@@ -171,17 +171,17 @@ subscriptionsRouter.post(
       now,
     );
 
-    res.status(201).json({ subscription: loadSubscription(userId, id, req.clientToday ?? todayIso()) });
+    res.status(201).json({ subscription: await loadSubscription(userId, id, req.clientToday ?? todayIso()) });
   }),
 );
 
 subscriptionsRouter.patch(
   '/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const today = req.clientToday ?? todayIso();
-    const existing = loadSubscription(userId, req.params.id, today);
+    const existing = await loadSubscription(userId, req.params.id, today);
     const updates: string[] = [];
     const params: unknown[] = [];
 
@@ -215,7 +215,7 @@ subscriptionsRouter.patch(
       params.push(
         req.body.categoryId === null || req.body.categoryId === ''
           ? null
-          : requireCategory(userId, req.body.categoryId),
+          : await requireCategory(userId, req.body.categoryId),
       );
     }
     if (req.body?.notes !== undefined) {
@@ -227,24 +227,24 @@ subscriptionsRouter.patch(
 
     updates.push('updated_at = ?');
     params.push(nowIso(), existing.id, userId);
-    run(`UPDATE subscriptions SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`, ...params);
+    await run(`UPDATE subscriptions SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`, ...params);
 
-    res.json({ subscription: loadSubscription(userId, existing.id, today) });
+    res.json({ subscription: await loadSubscription(userId, existing.id, today) });
   }),
 );
 
 subscriptionsRouter.post(
   '/:id/advance',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const today = req.clientToday ?? todayIso();
-    const existing = loadSubscription(userId, req.params.id, today);
+    const existing = await loadSubscription(userId, req.params.id, today);
     if (existing.status !== 'active') {
       throw new ApiError(400, 'Resume this plan before marking it paid.');
     }
 
-    const anchorRow = get<{ billing_anchor_day: number | null }>(
+    const anchorRow = await get<{ billing_anchor_day: number | null }>(
       'SELECT billing_anchor_day FROM subscriptions WHERE id = ? AND user_id = ?',
       existing.id,
       userId,
@@ -259,25 +259,25 @@ subscriptionsRouter.post(
       today,
     );
 
-    run(
+    await run(
       'UPDATE subscriptions SET next_billing_date = ?, updated_at = ? WHERE id = ? AND user_id = ?',
       next,
       nowIso(),
       existing.id,
       userId,
     );
-    res.json({ subscription: loadSubscription(userId, existing.id, today) });
+    res.json({ subscription: await loadSubscription(userId, existing.id, today) });
   }),
 );
 
 subscriptionsRouter.delete(
   '/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const today = req.clientToday ?? todayIso();
-    const existing = loadSubscription(userId, req.params.id, today);
-    run('DELETE FROM subscriptions WHERE id = ? AND user_id = ?', existing.id, userId);
+    const existing = await loadSubscription(userId, req.params.id, today);
+    await run('DELETE FROM subscriptions WHERE id = ? AND user_id = ?', existing.id, userId);
     res.json({ ok: true });
   }),
 );

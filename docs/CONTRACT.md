@@ -7,7 +7,7 @@ model, the UI kit and the file ownership. Do not change files you do not own.
 
 - Client: React 19 + Vite 6 + TypeScript, Tailwind CSS v4, Recharts, lucide-react.
 - Server: Express 4 + TypeScript, run with `tsx`. All handlers are synchronous.
-- Database: SQLite through Node's built-in `node:sqlite` (`server/lib/db.ts`).
+- Database: Postgres (`server/lib/db.ts`). `DATABASE_URL` selects a network server (Neon in production); without it the app runs embedded Postgres (PGlite) for local work and tests.
 - Auth: HTTP-only session cookie, scrypt password hashing, server-side row scoping.
 - Dev: `npm run dev` (API on 3001, Vite on 5173, `/api` is proxied).
 - Typecheck: `npm run typecheck`. Build: `npm run build`. API test: `npm test`.

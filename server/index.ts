@@ -41,8 +41,12 @@ app.use('/api', (_req, res, next) => {
 app.use(express.json({ limit: '2mb' }));
 app.use((req, _res, next) => {
   req.clientToday = clientDateFromRequest(req);
-  req.user = userFromRequest(req);
-  next();
+  userFromRequest(req)
+    .then((user) => {
+      req.user = user;
+      next();
+    })
+    .catch(next);
 });
 
 app.get(
@@ -94,13 +98,13 @@ const port = Number(process.env.SPENDLY_PORT ?? process.env.PORT ?? 3001);
 const host = process.env.SPENDLY_HOST ?? '127.0.0.1';
 
 if (process.env.SPENDLY_SEED_DEMO !== '0') {
-  try {
-    if (seedDemoIfMissing()) {
-      console.log(`[spendly] demo account created: ${DEMO_EMAIL}`);
-    }
-  } catch (error) {
-    console.error('[spendly] could not seed the demo account:', error);
-  }
+  seedDemoIfMissing()
+    .then((created) => {
+      if (created) console.log(`[spendly] demo account created: ${DEMO_EMAIL}`);
+    })
+    .catch((error: unknown) => {
+      console.error('[spendly] could not seed the demo account:', error);
+    });
 }
 
 app.listen(port, host, () => {

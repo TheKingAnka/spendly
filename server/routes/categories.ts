@@ -13,15 +13,15 @@ export type CategoryRow = {
 
 const KINDS = ['income', 'expense'] as const;
 
-export function listCategories(userId: string): CategoryRow[] {
+export async function listCategories(userId: string): Promise<CategoryRow[]> {
   return all<CategoryRow>(
-    "SELECT id, name, kind, color, icon FROM categories WHERE user_id = ? ORDER BY name COLLATE NOCASE",
+    'SELECT id, name, kind, color, icon FROM categories WHERE user_id = ? ORDER BY LOWER(name)',
     userId,
   );
 }
 
-export function categoryById(userId: string, id: string): CategoryRow {
-  const row = get<CategoryRow>(
+export async function categoryById(userId: string, id: string): Promise<CategoryRow> {
+  const row = await get<CategoryRow>(
     'SELECT id, name, kind, color, icon FROM categories WHERE id = ? AND user_id = ?',
     id,
     userId,
@@ -35,23 +35,23 @@ export const categoriesRouter = Router();
 categoriesRouter.get(
   '/',
   requireAuth,
-  route((req, res) => {
-    res.json({ items: listCategories(req.user!.id) });
+  route(async (req, res) => {
+    res.json({ items: await listCategories(req.user!.id) });
   }),
 );
 
 categoriesRouter.post(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const name = str(req.body?.name, 'name', { min: 2, max: 40, label: 'Category name' });
     const kind = oneOf(req.body?.kind, 'kind', KINDS);
     const color = hexColor(req.body?.color);
     const icon = typeof req.body?.icon === 'string' ? req.body.icon.slice(0, 40) : 'tag';
 
-    const duplicate = get<{ id: string }>(
-      'SELECT id FROM categories WHERE user_id = ? AND name = ? COLLATE NOCASE AND kind = ?',
+    const duplicate = await get<{ id: string }>(
+      'SELECT id FROM categories WHERE user_id = ? AND LOWER(name) = LOWER(?) AND kind = ?',
       userId,
       name,
       kind,
@@ -63,7 +63,7 @@ categoriesRouter.post(
     }
 
     const id = newId();
-    run(
+    await run(
       'INSERT INTO categories (id, user_id, name, kind, color, icon, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       id,
       userId,
@@ -73,23 +73,23 @@ categoriesRouter.post(
       icon,
       nowIso(),
     );
-    res.status(201).json({ category: categoryById(userId, id) });
+    res.status(201).json({ category: await categoryById(userId, id) });
   }),
 );
 
 categoriesRouter.patch(
   '/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
-    const category = categoryById(userId, req.params.id);
+    const category = await categoryById(userId, req.params.id);
     const updates: string[] = [];
     const params: unknown[] = [];
 
     if (req.body?.name !== undefined) {
       const name = str(req.body.name, 'name', { min: 2, max: 40, label: 'Category name' });
-      const duplicate = get<{ id: string }>(
-        'SELECT id FROM categories WHERE user_id = ? AND name = ? COLLATE NOCASE AND kind = ? AND id <> ?',
+      const duplicate = await get<{ id: string }>(
+        'SELECT id FROM categories WHERE user_id = ? AND LOWER(name) = LOWER(?) AND kind = ? AND id <> ?',
         userId,
         name,
         category.kind,
@@ -110,18 +110,18 @@ categoriesRouter.patch(
     if (updates.length === 0) throw new ApiError(400, 'Nothing to update.');
 
     params.push(category.id, userId);
-    run(`UPDATE categories SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`, ...params);
-    res.json({ category: categoryById(userId, category.id) });
+    await run(`UPDATE categories SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`, ...params);
+    res.json({ category: await categoryById(userId, category.id) });
   }),
 );
 
 categoriesRouter.delete(
   '/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
-    const category = categoryById(userId, req.params.id);
-    const usage = get<{ count: number }>(
+    const category = await categoryById(userId, req.params.id);
+    const usage = await get<{ count: number }>(
       'SELECT COUNT(*) AS count FROM transactions WHERE user_id = ? AND category_id = ?',
       userId,
       category.id,
@@ -132,8 +132,8 @@ categoriesRouter.delete(
         'This category is used by transactions. Move or delete those transactions first.',
       );
     }
-    run('DELETE FROM budgets WHERE user_id = ? AND category_id = ?', userId, category.id);
-    run('DELETE FROM categories WHERE id = ? AND user_id = ?', category.id, userId);
+    await run('DELETE FROM budgets WHERE user_id = ? AND category_id = ?', userId, category.id);
+    await run('DELETE FROM categories WHERE id = ? AND user_id = ?', category.id, userId);
     res.json({ ok: true });
   }),
 );

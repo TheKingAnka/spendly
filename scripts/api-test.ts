@@ -1,31 +1,64 @@
 /**
  * End-to-end API test for Spendly.
- * Starts a real server on a throwaway SQLite database, then checks every
- * feature: auth, isolation, transactions, recurring rules, budgets, goals,
- * subscriptions, dashboard, analytics and account data management.
+ * Starts a real server on a throwaway PGlite database (Postgres in WebAssembly,
+ * no server to install), then checks every feature: auth, isolation,
+ * transactions, recurring rules, budgets, goals, subscriptions, dashboard,
+ * analytics and account data management.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { parseToMinor } from '../src/lib/currency';
 import { formatMonth } from '../src/lib/format';
 
 const PORT = 3188;
 const BASE = `http://127.0.0.1:${PORT}/api`;
-const DB_PATH = path.join(process.cwd(), 'data', 'test-api.db');
+// A fresh directory per run. The server writes it; the test reads it back.
+const DB_DIR = path.join(os.tmpdir(), `spendly-api-test-${process.pid}-${Date.now()}`);
 const PASSWORD = 'testing-pass-1234';
 
 let passed = 0;
 let server: ChildProcess | null = null;
 
-function cleanupFiles() {
-  for (const suffix of ['', '-shm', '-wal']) {
-    try {
-      fs.rmSync(`${DB_PATH}${suffix}`);
-    } catch {
-      // The file may not exist.
-    }
+function cleanupDatabase(): void {
+  try {
+    fs.rmSync(DB_DIR, { recursive: true, force: true });
+  } catch {
+    // The directory may not exist.
+  }
+}
+
+/** Stop the server so the test can read the database files it left behind. */
+async function stopServer(): Promise<void> {
+  const child = server;
+  if (!child) return;
+  server = null;
+  await new Promise<void>((resolve) => {
+    const done = () => resolve();
+    child.once('exit', done);
+    child.kill();
+    setTimeout(done, 3000);
+  });
+}
+
+/** Read one row straight from the test database, which no API exposes. */
+async function countSubscriptionsWithoutAnchor(): Promise<number> {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const db = new PGlite(DB_DIR);
+  await db.waitReady;
+  try {
+    const result = await db.query(
+      `SELECT COUNT(*) AS missing
+       FROM subscriptions s
+       JOIN users u ON u.id = s.user_id
+       WHERE u.email = $1 AND s.billing_anchor_day IS NULL`,
+      ['demo@spendly.app'],
+    );
+    const row = result.rows[0] as { missing: number | string } | undefined;
+    return Number(row?.missing ?? 0);
+  } finally {
+    await db.close();
   }
 }
 
@@ -104,11 +137,14 @@ function monthsAgo(months: number): string {
 }
 
 async function run(): Promise<void> {
-  cleanupFiles();
+  cleanupDatabase();
+  fs.mkdirSync(DB_DIR, { recursive: true });
   server = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
     env: {
       ...process.env,
-      SPENDLY_DB: DB_PATH,
+      // The child keeps its own copy of DATABASE_URL out of the run.
+      DATABASE_URL: '',
+      SPENDLY_PGLITE_DIR: DB_DIR,
       SPENDLY_PORT: String(PORT),
       SPENDLY_SEED_DEMO: '1',
       NODE_ENV: 'test',
@@ -709,21 +745,6 @@ async function run(): Promise<void> {
     demoRestored.body.total === demoBefore.body.total,
     'resetting the demo restores the original sample ledger',
   );
-  const demoDb = new DatabaseSync(DB_PATH);
-  try {
-    const anchorRow = demoDb
-      .prepare(
-        `SELECT COUNT(*) AS missing
-         FROM subscriptions s
-         JOIN users u ON u.id = s.user_id
-         WHERE u.email = ? AND s.billing_anchor_day IS NULL`,
-      )
-      .get('demo@spendly.app') as { missing: number };
-    check(anchorRow.missing === 0, 'demo subscriptions keep their billing anchor');
-  } finally {
-    demoDb.close();
-  }
-
   const demoDelete = await demo.call('DELETE', '/auth/account', { password: 'spendly-demo-2026' });
   check(demoDelete.status === 403, 'the demo account cannot be deleted');
 
@@ -752,6 +773,14 @@ async function run(): Promise<void> {
   }
   check(throttled, 'repeated failed logins are rate limited');
 
+  // The billing anchor is a database column with no API route, so read it after
+  // the server stops. Every other check has already run at this point.
+  await stopServer();
+  check(
+    (await countSubscriptionsWithoutAnchor()) === 0,
+    'demo subscriptions keep their billing anchor',
+  );
+
   console.log(`\n✓ ${passed} API checks passed`);
 }
 
@@ -762,9 +791,6 @@ run()
     process.exitCode = 1;
   })
   .finally(async () => {
-    if (server) {
-      server.kill();
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    }
-    cleanupFiles();
+    await stopServer();
+    cleanupDatabase();
   });

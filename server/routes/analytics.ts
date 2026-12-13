@@ -74,7 +74,7 @@ function percent(part: number, whole: number): number {
 analyticsRouter.get(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const defaults = defaultRange(req.clientToday ?? todayIso());
 
@@ -97,7 +97,7 @@ analyticsRouter.get(
     const monthKeys = monthsInRange(from, to);
     const monthCount = Math.max(1, monthKeys.length);
 
-    const totalsRow = get<TotalsRow>(
+    const totalsRow = await get<TotalsRow>(
       `SELECT
          COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
          COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents ELSE 0 END), 0) AS expense,
@@ -114,18 +114,18 @@ analyticsRouter.get(
     const transactionCount = Number(totalsRow?.count ?? 0);
     const netCents = incomeCents - expenseCents;
 
-    const categoryRows = all<CategoryRow>(
+    const categoryRows = await all<CategoryRow>(
       `SELECT
-         t.category_id AS categoryId,
+         t.category_id AS "categoryId",
          COALESCE(c.name, 'Uncategorised') AS name,
          COALESCE(c.color, '#9C9A92') AS color,
-         SUM(t.amount_cents) AS amountCents,
+         SUM(t.amount_cents) AS "amountCents",
          COUNT(*) AS count
        FROM transactions t
        LEFT JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id
        WHERE t.user_id = ? AND t.type = 'expense' AND t.date >= ? AND t.date <= ?
-       GROUP BY t.category_id
-       ORDER BY amountCents DESC, name COLLATE NOCASE`,
+       GROUP BY t.category_id, c.name, c.color
+       ORDER BY "amountCents" DESC, lower(name)`,
       userId,
       from,
       to,
@@ -140,14 +140,14 @@ analyticsRouter.get(
       count: Number(row.count),
     }));
 
-    const monthRows = all<MonthRow>(
+    const monthRows = await all<MonthRow>(
       `SELECT
          substr(date, 1, 7) AS month,
          COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
          COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents ELSE 0 END), 0) AS expense
        FROM transactions
        WHERE user_id = ? AND date >= ? AND date <= ?
-       GROUP BY month
+       GROUP BY substr(date, 1, 7)
        ORDER BY month`,
       userId,
       from,
@@ -170,18 +170,18 @@ analyticsRouter.get(
       };
     });
 
-    const goalRows = all<GoalRow>(
+    const goalRows = await all<GoalRow>(
       `SELECT
          g.id,
          g.name,
          g.color,
-         g.target_cents AS targetCents,
-         COALESCE(SUM(gc.amount_cents), 0) AS savedCents
+         g.target_cents AS "targetCents",
+         COALESCE(SUM(gc.amount_cents), 0) AS "savedCents"
        FROM goals g
        LEFT JOIN goal_contributions gc ON gc.goal_id = g.id AND gc.user_id = g.user_id
        WHERE g.user_id = ?
        GROUP BY g.id
-       ORDER BY g.created_at ASC, g.name COLLATE NOCASE`,
+       ORDER BY g.created_at ASC, lower(g.name)`,
       userId,
     );
 

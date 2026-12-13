@@ -50,15 +50,15 @@ function serializeGoal(row: GoalRow) {
   };
 }
 
-function goalRow(userId: string, id: string): GoalRow {
-  const row = get<GoalRow>(`${GOAL_SELECT} AND g.id = ?`, userId, id);
+async function goalRow(userId: string, id: string): Promise<GoalRow> {
+  const row = await get<GoalRow>(`${GOAL_SELECT} AND g.id = ?`, userId, id);
   if (!row) throw new ApiError(404, 'This savings goal does not exist.');
   return row;
 }
 
 /** The date on which the running contribution total first reached the target. */
-function reachedOn(userId: string, goalId: string, targetCents: number): string | null {
-  const rows = all<{ amount_cents: number; date: string }>(
+async function reachedOn(userId: string, goalId: string, targetCents: number): Promise<string | null> {
+  const rows = await all<{ amount_cents: number; date: string }>(
     `SELECT amount_cents, date
      FROM goal_contributions
      WHERE goal_id = ? AND user_id = ?
@@ -75,14 +75,14 @@ function reachedOn(userId: string, goalId: string, targetCents: number): string 
 }
 
 /** Keep completed_at in step with the contribution total. */
-function syncCompletion(userId: string, goalId: string, today = todayIso()): void {
-  const row = goalRow(userId, goalId);
+async function syncCompletion(userId: string, goalId: string, today = todayIso()): Promise<void> {
+  const row = await goalRow(userId, goalId);
   const saved = Number(row.saved_cents);
   const target = Number(row.target_cents);
 
   if (saved >= target && !row.completed_at) {
-    const date = reachedOn(userId, goalId, target) ?? today;
-    run(
+    const date = (await reachedOn(userId, goalId, target)) ?? today;
+    await run(
       'UPDATE goals SET completed_at = ?, updated_at = ? WHERE id = ? AND user_id = ?',
       date,
       nowIso(),
@@ -93,7 +93,7 @@ function syncCompletion(userId: string, goalId: string, today = todayIso()): voi
   }
 
   if (saved < target && row.completed_at) {
-    run(
+    await run(
       'UPDATE goals SET completed_at = NULL, updated_at = ? WHERE id = ? AND user_id = ?',
       nowIso(),
       goalId,
@@ -102,16 +102,16 @@ function syncCompletion(userId: string, goalId: string, today = todayIso()): voi
   }
 }
 
-function contributionForGoal(userId: string, goalId: string): GoalRow {
+async function contributionForGoal(userId: string, goalId: string): Promise<GoalRow> {
   return goalRow(userId, goalId);
 }
 
 goalsRouter.get(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
-    const rows = all<GoalRow>(
+    const rows = await all<GoalRow>(
       `${GOAL_SELECT}
        ORDER BY (g.completed_at IS NOT NULL) ASC, g.completed_at DESC, g.created_at DESC`,
       userId,
@@ -123,15 +123,15 @@ goalsRouter.get(
 goalsRouter.get(
   '/:id',
   requireAuth,
-  route((req, res) => {
-    res.json({ goal: serializeGoal(goalRow(req.user!.id, req.params.id)) });
+  route(async (req, res) => {
+    res.json({ goal: serializeGoal(await goalRow(req.user!.id, req.params.id)) });
   }),
 );
 
 goalsRouter.post(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const name = str(req.body?.name, 'name', { min: 2, max: 60, label: 'Goal name' });
     const targetCents = positiveMoney(req.body?.targetCents, 'targetCents', 'Target amount');
@@ -140,7 +140,7 @@ goalsRouter.post(
     const id = newId();
     const now = nowIso();
 
-    run(
+    await run(
       `INSERT INTO goals (id, user_id, name, target_cents, deadline, color, created_at, updated_at, completed_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
       id,
@@ -153,16 +153,16 @@ goalsRouter.post(
       now,
     );
 
-    res.status(201).json({ goal: serializeGoal(goalRow(userId, id)) });
+    res.status(201).json({ goal: serializeGoal(await goalRow(userId, id)) });
   }),
 );
 
 goalsRouter.patch(
   '/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
-    const goal = goalRow(userId, req.params.id);
+    const goal = await goalRow(userId, req.params.id);
     const body = req.body ?? {};
     const updates: string[] = [];
     const params: unknown[] = [];
@@ -188,19 +188,19 @@ goalsRouter.patch(
 
     updates.push('updated_at = ?');
     params.push(nowIso(), goal.id, userId);
-    run(`UPDATE goals SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`, ...params);
-    syncCompletion(userId, goal.id, req.clientToday ?? todayIso());
-    res.json({ goal: serializeGoal(goalRow(userId, goal.id)) });
+    await run(`UPDATE goals SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`, ...params);
+    await syncCompletion(userId, goal.id, req.clientToday ?? todayIso());
+    res.json({ goal: serializeGoal(await goalRow(userId, goal.id)) });
   }),
 );
 
 goalsRouter.delete(
   '/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
-    const goal = goalRow(userId, req.params.id);
-    run('DELETE FROM goals WHERE id = ? AND user_id = ?', goal.id, userId);
+    const goal = await goalRow(userId, req.params.id);
+    await run('DELETE FROM goals WHERE id = ? AND user_id = ?', goal.id, userId);
     res.json({ ok: true });
   }),
 );
@@ -208,9 +208,9 @@ goalsRouter.delete(
 goalsRouter.post(
   '/:id/contributions',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
-    const goal = contributionForGoal(userId, req.params.id);
+    const goal = await contributionForGoal(userId, req.params.id);
     const amountCents = positiveMoney(req.body?.amountCents, 'amountCents', 'Amount');
     const today = req.clientToday ?? todayIso();
     const date = dateOnly(req.body?.date, 'date', false) ?? today;
@@ -222,8 +222,8 @@ goalsRouter.post(
     const note = optionalStr(req.body?.note, 'note', 200);
     const createdAt = nowIso();
 
-    transaction(() => {
-      run(
+    await transaction(async () => {
+      await run(
         `INSERT INTO goal_contributions (id, goal_id, user_id, amount_cents, date, note, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         newId(),
@@ -234,20 +234,20 @@ goalsRouter.post(
         note,
         createdAt,
       );
-      syncCompletion(userId, goal.id, today);
+      await syncCompletion(userId, goal.id, today);
     });
 
-    res.status(201).json({ goal: serializeGoal(goalRow(userId, goal.id)) });
+    res.status(201).json({ goal: serializeGoal(await goalRow(userId, goal.id)) });
   }),
 );
 
 goalsRouter.get(
   '/:id/contributions',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
-    const goal = contributionForGoal(userId, req.params.id);
-    const rows = all<ContributionRow>(
+    const goal = await contributionForGoal(userId, req.params.id);
+    const rows = await all<ContributionRow>(
       `SELECT id, goal_id, amount_cents, date, note, created_at
        FROM goal_contributions
        WHERE goal_id = ? AND user_id = ?
@@ -271,10 +271,10 @@ goalsRouter.get(
 goalsRouter.delete(
   '/:goalId/contributions/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
-    const goal = contributionForGoal(userId, req.params.goalId);
-    const contribution = get<{ id: string }>(
+    const goal = await contributionForGoal(userId, req.params.goalId);
+    const contribution = await get<{ id: string }>(
       'SELECT id FROM goal_contributions WHERE id = ? AND goal_id = ? AND user_id = ?',
       req.params.id,
       goal.id,
@@ -282,8 +282,8 @@ goalsRouter.delete(
     );
     if (!contribution) throw new ApiError(404, 'This contribution does not exist.');
 
-    run('DELETE FROM goal_contributions WHERE id = ? AND goal_id = ? AND user_id = ?', contribution.id, goal.id, userId);
-    syncCompletion(userId, goal.id, req.clientToday ?? todayIso());
-    res.json({ goal: serializeGoal(goalRow(userId, goal.id)) });
+    await run('DELETE FROM goal_contributions WHERE id = ? AND goal_id = ? AND user_id = ?', contribution.id, goal.id, userId);
+    await syncCompletion(userId, goal.id, req.clientToday ?? todayIso());
+    res.json({ goal: serializeGoal(await goalRow(userId, goal.id)) });
   }),
 );

@@ -37,8 +37,8 @@ function requireUser(req: { user?: AuthUser }): AuthUser {
   return req.user;
 }
 
-function loadPublicUser(id: string) {
-  const user = getUserById(id);
+async function loadPublicUser(id: string) {
+  const user = await getUserById(id);
   if (!user) throw new ApiError(404, 'Account not found.');
   return publicUser(user);
 }
@@ -46,12 +46,12 @@ function loadPublicUser(id: string) {
 authRouter.post(
   '/register',
   registerLimiter,
-  route((req, res) => {
+  route(async (req, res) => {
     const name = str(req.body?.name, 'name', { min: 2, max: 60, label: 'Name' });
     const address = validEmail(req.body?.email);
     const password = validPassword(req.body?.password);
 
-    const existing = get<{ id: string }>('SELECT id FROM users WHERE email = ?', address);
+    const existing = await get<{ id: string }>('SELECT id FROM users WHERE email = ?', address);
     if (existing) {
       throw new ApiError(409, 'An account with this email already exists.', {
         email: 'This email is already registered.',
@@ -60,8 +60,8 @@ authRouter.post(
 
     const id = newId();
     const now = nowIso();
-    transaction(() => {
-      run(
+    await transaction(async () => {
+      await run(
         `INSERT INTO users (id, email, name, password_hash, currency, theme, is_demo, created_at, updated_at)
          VALUES (?, ?, ?, ?, 'USD', 'light', 0, ?, ?)`,
         id,
@@ -71,23 +71,23 @@ authRouter.post(
         now,
         now,
       );
-      seedCategories(id);
+      await seedCategories(id);
     });
 
-    createSession(req, res, id);
-    res.status(201).json({ user: loadPublicUser(id) });
+    await createSession(req, res, id);
+    res.status(201).json({ user: await loadPublicUser(id) });
   }),
 );
 
 authRouter.post(
   '/login',
   loginLimiter,
-  route((req, res) => {
+  route(async (req, res) => {
     const address = validEmail(req.body?.email);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (!password) throw new ApiError(400, 'Enter your password.', { password: 'Enter your password.' });
 
-    const user = get<AuthUser & { password_hash: string }>(
+    const user = await get<AuthUser & { password_hash: string }>(
       'SELECT id, email, name, currency, theme, is_demo, created_at, password_hash FROM users WHERE email = ?',
       address,
     );
@@ -98,52 +98,52 @@ authRouter.post(
       throw new ApiError(401, 'Email or password is not correct.');
     }
 
-    createSession(req, res, user.id);
-    res.json({ user: loadPublicUser(user.id) });
+    await createSession(req, res, user.id);
+    res.json({ user: await loadPublicUser(user.id) });
   }),
 );
 
 authRouter.post(
   '/demo',
   demoLimiter,
-  route((req, res) => {
-    const demo = get<{ id: string }>('SELECT id FROM users WHERE email = ? AND is_demo = 1', DEMO_EMAIL);
+  route(async (req, res) => {
+    const demo = await get<{ id: string }>('SELECT id FROM users WHERE email = ? AND is_demo = 1', DEMO_EMAIL);
     if (!demo) {
       throw new ApiError(503, 'The demo workspace is not available yet. Run "npm run seed" and try again.');
     }
-    createSession(req, res, demo.id);
-    res.json({ user: loadPublicUser(demo.id) });
+    await createSession(req, res, demo.id);
+    res.json({ user: await loadPublicUser(demo.id) });
   }),
 );
 
 authRouter.post(
   '/demo/reset',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const user = requireUser(req);
     if (!user.is_demo) {
       throw new ApiError(403, 'Only the demo workspace can be reset.');
     }
-    const freshId = resetDemoData(user.id);
-    createSession(req, res, freshId);
-    res.json({ user: loadPublicUser(freshId) });
+    const freshId = await resetDemoData(user.id);
+    await createSession(req, res, freshId);
+    res.json({ user: await loadPublicUser(freshId) });
   }),
 );
 
 authRouter.post(
   '/logout-others',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const user = requireUser(req);
     const tokenHash = sessionTokenHash(req);
     if (!tokenHash) throw new ApiError(401, 'You need to sign in to continue.');
-    const removed = deleteOtherSessionsForUser(user.id, tokenHash);
+    const removed = await deleteOtherSessionsForUser(user.id, tokenHash);
     res.json({ ok: true, removed });
   }),
 );
 
-authRouter.post('/logout', route((req, res) => {
-  destroySession(req, res);
+authRouter.post('/logout', route(async (req, res) => {
+  await destroySession(req, res);
   res.json({ ok: true });
 }));
 
@@ -158,7 +158,7 @@ authRouter.get('/me', route((req, res) => {
 authRouter.patch(
   '/profile',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const user = requireUser(req);
     if (user.is_demo) {
       throw new ApiError(403, 'The demo workspace cannot be changed.');
@@ -183,8 +183,8 @@ authRouter.patch(
 
     updates.push('updated_at = ?');
     params.push(nowIso(), user.id);
-    run(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, ...params);
-    res.json({ user: loadPublicUser(user.id) });
+    await run(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, ...params);
+    res.json({ user: await loadPublicUser(user.id) });
   }),
 );
 
@@ -192,7 +192,7 @@ authRouter.post(
   '/password',
   requireAuth,
   passwordLimiter,
-  route((req, res) => {
+  route(async (req, res) => {
     const user = requireUser(req);
     if (user.is_demo) {
       throw new ApiError(403, 'The demo workspace cannot be changed.');
@@ -210,14 +210,14 @@ authRouter.post(
       });
     }
 
-    const row = get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', user.id);
+    const row = await get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', user.id);
     if (!row || !verifyPassword(currentPassword, row.password_hash)) {
       throw new ApiError(400, 'Your current password is not correct.', {
         currentPassword: 'Your current password is not correct.',
       });
     }
 
-    run('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', hashPassword(nextPassword), nowIso(), user.id);
+    await run('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', hashPassword(nextPassword), nowIso(), user.id);
     res.json({ ok: true });
   }),
 );
@@ -225,28 +225,28 @@ authRouter.post(
 authRouter.get(
   '/security',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const user = requireUser(req);
-    res.json({ activeSessions: countSessionsForUser(user.id) });
+    res.json({ activeSessions: await countSessionsForUser(user.id) });
   }),
 );
 
 authRouter.get(
   '/export',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const user = requireUser(req);
     const data = {
       exportedAt: nowIso(),
       app: 'Spendly',
       version: 1,
       profile: publicUser(user),
-      categories: all('SELECT * FROM categories WHERE user_id = ?', user.id),
-      transactions: all('SELECT * FROM transactions WHERE user_id = ? ORDER BY date', user.id),
-      budgets: all('SELECT * FROM budgets WHERE user_id = ?', user.id),
-      goals: all('SELECT * FROM goals WHERE user_id = ?', user.id),
-      contributions: all('SELECT * FROM goal_contributions WHERE user_id = ?', user.id),
-      subscriptions: all('SELECT * FROM subscriptions WHERE user_id = ?', user.id),
+      categories: await all('SELECT * FROM categories WHERE user_id = ?', user.id),
+      transactions: await all('SELECT * FROM transactions WHERE user_id = ? ORDER BY date', user.id),
+      budgets: await all('SELECT * FROM budgets WHERE user_id = ?', user.id),
+      goals: await all('SELECT * FROM goals WHERE user_id = ?', user.id),
+      contributions: await all('SELECT * FROM goal_contributions WHERE user_id = ?', user.id),
+      subscriptions: await all('SELECT * FROM subscriptions WHERE user_id = ?', user.id),
     };
     const stamp = req.clientToday ?? nowIso().slice(0, 10);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -258,22 +258,21 @@ authRouter.get(
 authRouter.delete(
   '/account',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const user = requireUser(req);
     if (user.is_demo) {
       throw new ApiError(403, 'The demo account cannot be deleted.');
     }
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const row = get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', user.id);
+    const row = await get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', user.id);
     if (!row || !verifyPassword(password, row.password_hash)) {
       throw new ApiError(400, 'Enter your password to confirm.', {
         password: 'Password is not correct.',
       });
     }
-    deleteAllSessionsForUser(user.id);
-    run('DELETE FROM users WHERE id = ?', user.id);
-    destroySession(req, res);
+    await deleteAllSessionsForUser(user.id);
+    await run('DELETE FROM users WHERE id = ?', user.id);
+    await destroySession(req, res);
     res.json({ ok: true });
   }),
 );
-

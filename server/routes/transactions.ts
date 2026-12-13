@@ -66,8 +66,8 @@ function mapTransaction(row: TransactionRow) {
   };
 }
 
-function transactionById(userId: string, id: string) {
-  const row = get<TransactionRow>(`${SELECT_TRANSACTION} WHERE t.id = ? AND t.user_id = ?`, id, userId);
+async function transactionById(userId: string, id: string) {
+  const row = await get<TransactionRow>(`${SELECT_TRANSACTION} WHERE t.id = ? AND t.user_id = ?`, id, userId);
   if (!row) throw new ApiError(404, 'Transaction not found.');
   return mapTransaction(row);
 }
@@ -79,14 +79,14 @@ function readBoolean(value: unknown, field: string, label: string): boolean {
   throw new ApiError(400, `${label} must be true or false.`, { [field]: `${label} must be true or false.` });
 }
 
-function validateCategory(userId: string, categoryId: unknown, type: Type): string | null {
+async function validateCategory(userId: string, categoryId: unknown, type: Type): Promise<string | null> {
   if (categoryId === undefined || categoryId === null || categoryId === '') return null;
   if (typeof categoryId !== 'string') {
     throw new ApiError(400, 'Choose a valid category.', { categoryId: 'Choose a valid category.' });
   }
   let category;
   try {
-    category = categoryById(userId, categoryId);
+    category = await categoryById(userId, categoryId);
   } catch {
     throw new ApiError(400, 'Choose a valid category.', { categoryId: 'This category does not exist.' });
   }
@@ -116,7 +116,8 @@ function buildWhere(userId: string, filters: Filters): { sql: string; params: un
 
   if (filters.search) {
     const term = `%${escapeLike(filters.search)}%`;
-    clauses.push("(t.description LIKE ? ESCAPE '\\' OR COALESCE(t.notes, '') LIKE ? ESCAPE '\\')");
+    // ILIKE keeps the old case-insensitive search behaviour.
+    clauses.push("(t.description ILIKE ? ESCAPE '\\' OR COALESCE(t.notes, '') ILIKE ? ESCAPE '\\')");
     params.push(term, term);
   }
   if (filters.type) {
@@ -142,7 +143,7 @@ function buildWhere(userId: string, filters: Filters): { sql: string; params: un
 transactionsRouter.get(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const query = req.query;
 
@@ -162,7 +163,7 @@ transactionsRouter.get(
 
     let categoryId: string | null = null;
     if (typeof query.categoryId === 'string' && query.categoryId !== '') {
-      const category = get<{ id: string }>(
+      const category = await get<{ id: string }>(
         'SELECT id FROM categories WHERE id = ? AND user_id = ?',
         query.categoryId,
         userId,
@@ -189,7 +190,7 @@ transactionsRouter.get(
       amount_asc: 't.amount_cents ASC, t.date DESC, t.created_at DESC',
     }[sort];
 
-    const stats = get<{ total: number; income: number; expenses: number }>(
+    const stats = await get<{ total: number; income: number; expenses: number }>(
       `SELECT COUNT(*) AS total,
               COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_cents ELSE 0 END), 0) AS income,
               COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount_cents ELSE 0 END), 0) AS expenses
@@ -198,7 +199,7 @@ transactionsRouter.get(
       ...where.params,
     );
 
-    const rows = all<TransactionRow>(
+    const rows = await all<TransactionRow>(
       `${SELECT_TRANSACTION}
        WHERE ${where.sql}
        ORDER BY ${orderBy}
@@ -229,12 +230,12 @@ transactionsRouter.get(
 transactionsRouter.post(
   '/run-recurring',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const today = req.clientToday ?? todayIso();
     const now = nowIso();
 
-    const rules = all<TransactionRow>(
+    const rules = await all<TransactionRow>(
       `SELECT t.id, t.type, t.amount_cents, t.description, t.notes, t.date,
               t.is_recurring, t.recurrence, t.recurrence_next_date, t.category_id, t.created_at,
               c.name AS category_name, c.kind AS category_kind, c.color AS category_color,
@@ -253,7 +254,7 @@ transactionsRouter.post(
 
     let created = 0;
 
-    withTransaction(() => {
+    await withTransaction(async () => {
       for (const rule of rules) {
         const interval = rule.recurrence as BillingInterval;
         const anchorDay = Number(rule.date.slice(8, 10));
@@ -261,14 +262,14 @@ transactionsRouter.post(
         let guard = 0;
 
         while (next && next <= today && guard < 24) {
-          const existing = get<{ id: string }>(
+          const existing = await get<{ id: string }>(
             'SELECT id FROM transactions WHERE user_id = ? AND recurrence_parent_id = ? AND date = ?',
             userId,
             rule.id,
             next,
           );
           if (!existing) {
-            run(
+            await run(
               `INSERT INTO transactions
                 (id, user_id, category_id, type, amount_cents, description, notes, date,
                  is_recurring, recurrence, recurrence_next_date, recurrence_parent_id, created_at, updated_at)
@@ -292,7 +293,7 @@ transactionsRouter.post(
         }
 
         if (next) {
-          run(
+          await run(
             'UPDATE transactions SET recurrence_next_date = ?, updated_at = ? WHERE id = ? AND user_id = ?',
             next,
             now,
@@ -310,15 +311,15 @@ transactionsRouter.post(
 transactionsRouter.get(
   '/:id',
   requireAuth,
-  route((req, res) => {
-    res.json({ transaction: transactionById(req.user!.id, req.params.id) });
+  route(async (req, res) => {
+    res.json({ transaction: await transactionById(req.user!.id, req.params.id) });
   }),
 );
 
 transactionsRouter.post(
   '/',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const body = req.body ?? {};
 
@@ -327,7 +328,7 @@ transactionsRouter.post(
     const description = str(body.description, 'description', { min: 2, max: 140, label: 'Description' });
     const date = dateOnly(body.date, 'date') as string;
     const notes = optionalStr(body.notes, 'notes', 500);
-    const categoryId = validateCategory(userId, body.categoryId, type);
+    const categoryId = await validateCategory(userId, body.categoryId, type);
 
     const isRecurring =
       body.isRecurring === undefined ? false : readBoolean(body.isRecurring, 'isRecurring', 'Recurring');
@@ -339,7 +340,7 @@ transactionsRouter.post(
     const id = newId();
     const now = nowIso();
 
-    run(
+    await run(
       `INSERT INTO transactions
         (id, user_id, category_id, type, amount_cents, description, notes, date,
          is_recurring, recurrence, recurrence_next_date, recurrence_parent_id, created_at, updated_at)
@@ -359,17 +360,17 @@ transactionsRouter.post(
       now,
     );
 
-    res.status(201).json({ transaction: transactionById(userId, id) });
+    res.status(201).json({ transaction: await transactionById(userId, id) });
   }),
 );
 
 transactionsRouter.patch(
   '/:id',
   requireAuth,
-  route((req, res) => {
+  route(async (req, res) => {
     const userId = req.user!.id;
     const body = req.body ?? {};
-    const current = get<TransactionRow>(
+    const current = await get<TransactionRow>(
       `SELECT t.id, t.type, t.amount_cents, t.description, t.notes, t.date,
               t.is_recurring, t.recurrence, t.recurrence_next_date, t.category_id, t.created_at,
               c.name AS category_name, c.kind AS category_kind, c.color AS category_color,
@@ -396,9 +397,9 @@ transactionsRouter.patch(
 
     let categoryId = current.category_id;
     if (has('categoryId')) {
-      categoryId = validateCategory(userId, body.categoryId, finalType);
+      categoryId = await validateCategory(userId, body.categoryId, finalType);
     } else if (categoryId && finalType !== current.type) {
-      categoryId = validateCategory(userId, categoryId, finalType);
+      categoryId = await validateCategory(userId, categoryId, finalType);
     }
 
     const isRecurring = has('isRecurring')
@@ -426,7 +427,7 @@ transactionsRouter.patch(
         : current.recurrence_next_date;
     }
 
-    run(
+    await run(
       `UPDATE transactions
        SET category_id = ?, type = ?, amount_cents = ?, description = ?, notes = ?, date = ?,
            is_recurring = ?, recurrence = ?, recurrence_next_date = ?, updated_at = ?
@@ -445,15 +446,15 @@ transactionsRouter.patch(
       userId,
     );
 
-    res.json({ transaction: transactionById(userId, current.id) });
+    res.json({ transaction: await transactionById(userId, current.id) });
   }),
 );
 
 transactionsRouter.delete(
   '/:id',
   requireAuth,
-  route((req, res) => {
-    const result = run(
+  route(async (req, res) => {
+    const result = await run(
       'DELETE FROM transactions WHERE id = ? AND user_id = ?',
       req.params.id,
       req.user!.id,
