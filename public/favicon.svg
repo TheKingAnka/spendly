@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Spendly">
+  <!-- Small-size cut of logo.svg: larger S and a solid coin, so the tab icon stays readable at 16px. -->
+  <defs>
+    <linearGradient id="g" x1="7" y1="2" x2="41" y2="46" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#DDBE74"/>
+      <stop offset=".5" stop-color="#C5A04B"/>
+      <stop offset="1" stop-color="#9B7930"/>
+    </linearGradient>
+  </defs>
+  <rect width="48" height="48" rx="13" fill="url(#g)"/>
+  <rect x="1" y="1" width="46" height="46" rx="12" fill="none" stroke="#FFF8E8" stroke-opacity=".32"/>
+  <g transform="translate(24 24) scale(1.3) translate(-24 -24)">
+    <path fill="#FDFAF1" transform="translate(-2.6 0)" d="M22.53 36.8Q21.84 36.8 20.99 36.66Q20.14 36.52 19.4 36.32Q18.65 36.11 18.24 35.86Q18 35.73 17.87 35.57Q17.75 35.41 17.75 35.03L17.58 29.59Q17.58 28.9 18.03 28.9Q18.41 28.9 18.55 29.53L18.86 30.84Q20.04 35.8 23.26 35.8Q24.99 35.8 26.02 34.63Q27.04 33.47 27.04 31.36Q27.04 29.32 25.98 27.55Q24.92 25.78 22.6 24.05Q20.04 22.22 18.86 20.5Q17.68 18.79 17.68 16.85Q17.68 14.28 19.47 12.74Q21.25 11.2 24.02 11.2Q25.06 11.2 26.03 11.44Q27 11.68 27.63 12.14Q27.83 12.27 27.96 12.45Q28.08 12.62 28.08 12.9L28.18 18.13Q28.18 18.72 27.73 18.72Q27.42 18.72 27.28 18.23L27.04 17.37Q26.28 14.7 25.46 13.47Q24.65 12.24 23.12 12.24Q21.63 12.24 20.75 13.21Q19.87 14.18 19.87 15.95Q19.87 17.44 20.84 18.79Q21.81 20.14 24.23 22.08Q26.83 24.19 28.02 26.15Q29.22 28.11 29.22 30.32Q29.22 32.26 28.35 33.72Q27.49 35.17 25.98 35.99Q24.47 36.8 22.53 36.8Z"/>
+    <circle cx="34.7" cy="33.1" r="2.55" fill="#FDFAF1"/>
+  </g>
+</svg>
